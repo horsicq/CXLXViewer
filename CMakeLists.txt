@@ -1,0 +1,172 @@
+# Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.21)
+project(CXLXViewer VERSION 0.1.0 DESCRIPTION "LX (Linear Executable) viewer: console, terminal and native GUI" LANGUAGES C)
+
+include(CTest)
+include(GNUInstallDirs)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
+option(CXLXVIEWER_BUILD_CONSOLE "Build the console viewer" ON)
+option(CXLXVIEWER_BUILD_TUI "Build the terminal viewer" ON)
+option(CXLXVIEWER_BUILD_GUI "Build the native desktop viewer" ON)
+if(NOT CXLXVIEWER_BUILD_CONSOLE AND NOT CXLXVIEWER_BUILD_TUI AND NOT CXLXVIEWER_BUILD_GUI)
+    message(FATAL_ERROR "Enable at least one CXLXViewer frontend")
+endif()
+
+set(_cxlx_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/../_mylibs")
+if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dep")
+    set(_cxlx_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/dep")
+endif()
+set(XXFORMATVIEWER_SOURCE_DIR "${_cxlx_dependencies}/xxformatviewer" CACHE PATH "xxformatviewer checkout")
+
+# xxformatviewer brings xxfclib (with cdisasm), xxdatastructs, xxdemangle and,
+# for the TUI/GUI, xxwidgets from the sibling checkouts.
+if(NOT TARGET xxformatviewer::xxformatviewer)
+    function(cxlxviewer_add_formatviewer)
+        set(XXFORMATVIEWER_BUILD_UI OFF)
+        if(CXLXVIEWER_BUILD_TUI OR CXLXVIEWER_BUILD_GUI)
+            set(XXFORMATVIEWER_BUILD_UI ON)
+        endif()
+        set(XXFORMATVIEWER_BUILD_TESTS ${BUILD_TESTING})
+        foreach(_lib xxfclib xxdatastructs xxdemangle cdisasm xxwidgets)
+            string(TOUPPER ${_lib} _upper)
+            set(XXFORMATVIEWER_${_upper}_DIR "${_cxlx_dependencies}/${_lib}")
+        endforeach()
+        if(XXFORMATVIEWER_BUILD_UI AND NOT CXLXVIEWER_BUILD_GUI)
+            # TUI only: no native backend (its CMake 3.20 cache semantics can remove a normal binding).
+            if(DEFINED CACHE{XXWIDGETS_NATIVE_BACKEND})
+                set(_saved_backend "$CACHE{XXWIDGETS_NATIVE_BACKEND}")
+                set(_had_backend ON)
+            endif()
+            set(XXWIDGETS_NATIVE_BACKEND none CACHE STRING "Native xxwidgets backend" FORCE)
+        elseif(CXLXVIEWER_BUILD_GUI AND XXWIDGETS_NATIVE_BACKEND STREQUAL "none")
+            message(FATAL_ERROR "CXLXVIEWER_BUILD_GUI needs a native xxwidgets backend")
+        endif()
+        add_subdirectory("${XXFORMATVIEWER_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/deps/xxformatviewer")
+        if(XXFORMATVIEWER_BUILD_UI AND NOT CXLXVIEWER_BUILD_GUI)
+            if(_had_backend)
+                set(XXWIDGETS_NATIVE_BACKEND "${_saved_backend}" CACHE STRING "Native xxwidgets backend" FORCE)
+            else()
+                unset(XXWIDGETS_NATIVE_BACKEND CACHE)
+            endif()
+        endif()
+    endfunction()
+    cxlxviewer_add_formatviewer()
+endif()
+
+function(cxlxviewer_configure target)
+    target_compile_features(${target} PRIVATE c_std_11)
+    target_compile_definitions(${target} PRIVATE CXLXVIEWER_VERSION="${PROJECT_VERSION}")
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_definitions(${target} PRIVATE _FILE_OFFSET_BITS=64)
+    endif()
+endfunction()
+
+add_library(cxlxviewer_app STATIC src/app.c src/app.h)
+target_include_directories(cxlxviewer_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cxlxviewer_app PUBLIC xxformatviewer::xxformatviewer)
+cxlxviewer_configure(cxlxviewer_app)
+
+set(_cxlx_frontends)
+if(CXLXVIEWER_BUILD_CONSOLE)
+    add_executable(CXLXViewer src/cli.c)
+    set_target_properties(CXLXViewer PROPERTIES OUTPUT_NAME cxlxviewer)
+    target_link_libraries(CXLXViewer PRIVATE cxlxviewer_app)
+    cxlxviewer_configure(CXLXViewer)
+    list(APPEND _cxlx_frontends CXLXViewer)
+endif()
+if(CXLXVIEWER_BUILD_TUI)
+    add_executable(CXLXViewerTUI src/tui.c)
+    set_target_properties(CXLXViewerTUI PROPERTIES OUTPUT_NAME cxlxviewer-tui)
+    target_link_libraries(CXLXViewerTUI PRIVATE cxlxviewer_app xxformatviewer::xxformatviewer_ui)
+    cxlxviewer_configure(CXLXViewerTUI)
+    list(APPEND _cxlx_frontends CXLXViewerTUI)
+endif()
+if(CXLXVIEWER_BUILD_GUI)
+    add_executable(CXLXViewerGUI WIN32 MACOSX_BUNDLE src/gui.c)
+    set_target_properties(CXLXViewerGUI PROPERTIES
+        OUTPUT_NAME cxlxviewer-gui
+        MACOSX_BUNDLE_BUNDLE_NAME CXLXViewer
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.horsicq.CXLXViewer
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+    target_link_libraries(CXLXViewerGUI PRIVATE cxlxviewer_app xxformatviewer::xxformatviewer_ui)
+    if(WIN32 AND NOT MSVC)
+        target_link_options(CXLXViewerGUI PRIVATE -municode) # wWinMain
+    endif()
+    cxlxviewer_configure(CXLXViewerGUI)
+    list(APPEND _cxlx_frontends CXLXViewerGUI)
+endif()
+
+install(TARGETS ${_cxlx_frontends}
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    BUNDLE DESTINATION .)
+install(FILES README.md LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/CXLXViewer")
+foreach(_lib xxformatviewer xxfclib xxdatastructs xxdemangle cdisasm xxwidgets)
+    if(EXISTS "${_cxlx_dependencies}/${_lib}/LICENSE")
+        install(FILES "${_cxlx_dependencies}/${_lib}/LICENSE"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/CXLXViewer/licenses" RENAME ${_lib}-LICENSE)
+    endif()
+endforeach()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/private_tests/test_core.c")
+    # Real LX corpus files only; damaged variants are written by the tests.
+    set(CXLXVIEWER_TEST_FILES
+        "F:/out_iso/out_tmp2/LX/Operation system/OS_2[80386, 32-bit, EXE]/15df1f8cb2c5b14770340e4a86bb99ef_GMIDI.MSD"
+        "F:/out_iso/out_tmp2/LX/Operation system/OS_2[80386, 32-bit, EXE]/bb7e5c1ec0536bbc4123527fd5d44e9a_WALLDLL.DLL"
+        "F:/out_iso/out_tmp2/LX/Operation system/OS_2[80386, 32-bit, EXE]/23263fc9df0f80dbcc212f5b3e4277c2_GAMEVDD.SYS"
+        "F:/out_iso/out_tmp2/LX/Operation system/OS_2[80386, 32-bit, EXE]/3f4e43471acfd4c897ccdd2bb7da91c2_CALCS.DLL"
+        "F:/out_iso/out_tmp2/LX/Operation system/OS_2[80386, 32-bit, EXE]/5fd9e40815bc3f7bff606a30354fb288_SHIPS.DLL"
+        CACHE STRING "Real LX corpus files")
+    set(CXLXVIEWER_PYTHON "C:/Python313/python.exe" CACHE FILEPATH "Python for the console and GUI test scripts")
+    if(NOT EXISTS "${CXLXVIEWER_PYTHON}")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            set(CXLXVIEWER_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH "" FORCE)
+        endif()
+    endif()
+    set(_cxlx_work "${CMAKE_BINARY_DIR}/tests")
+    file(MAKE_DIRECTORY "${_cxlx_work}" "${_cxlx_work}/core")
+    add_executable(cxlxviewer_core_tests private_tests/test_core.c)
+    target_link_libraries(cxlxviewer_core_tests PRIVATE cxlxviewer_app)
+    cxlxviewer_configure(cxlxviewer_core_tests)
+    add_test(NAME cxlxviewer.core COMMAND cxlxviewer_core_tests "${_cxlx_work}/core" ${CXLXVIEWER_TEST_FILES})
+    set_tests_properties(cxlxviewer.core PROPERTIES TIMEOUT 900)
+    if(CXLXVIEWER_BUILD_CONSOLE)
+        add_test(NAME cxlxviewer.help COMMAND CXLXViewer --help)
+        set_tests_properties(cxlxviewer.help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: cxlxviewer")
+        add_test(NAME cxlxviewer.version COMMAND CXLXViewer --version)
+        set_tests_properties(cxlxviewer.version PROPERTIES PASS_REGULAR_EXPRESSION "CXLXViewer ${PROJECT_VERSION}")
+        add_test(NAME cxlxviewer.usage COMMAND CXLXViewer --no-such-option)
+        set_tests_properties(cxlxviewer.usage PROPERTIES WILL_FAIL ON)
+        if(EXISTS "${CXLXVIEWER_PYTHON}")
+            add_test(NAME cxlxviewer.cli COMMAND "${CXLXVIEWER_PYTHON}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/private_tests/cli.py"
+                "$<TARGET_FILE:CXLXViewer>" "${_cxlx_work}/cli" ${CXLXVIEWER_TEST_FILES})
+            set_tests_properties(cxlxviewer.cli PROPERTIES TIMEOUT 900)
+        endif()
+    endif()
+    if(CXLXVIEWER_BUILD_TUI)
+        add_test(NAME cxlxviewer.tui.version COMMAND CXLXViewerTUI --version)
+        set_tests_properties(cxlxviewer.tui.version PROPERTIES PASS_REGULAR_EXPRESSION "cxlxviewer-tui ${PROJECT_VERSION}")
+    endif()
+    # The GUI and TUI share the headless --smoke-test page walker.
+    if(CXLXVIEWER_BUILD_GUI AND (APPLE OR WIN32 OR DEFINED ENV{DISPLAY}) AND EXISTS "${CXLXVIEWER_PYTHON}")
+        add_test(NAME cxlxviewer.gui COMMAND "${CXLXVIEWER_PYTHON}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/private_tests/gui.py"
+            "$<TARGET_FILE:CXLXViewerGUI>" "${_cxlx_work}/gui" ${CXLXVIEWER_TEST_FILES})
+        set_tests_properties(cxlxviewer.gui PROPERTIES TIMEOUT 1200)
+    endif()
+    if(CXLXVIEWER_BUILD_TUI AND EXISTS "${CXLXVIEWER_PYTHON}")
+        add_test(NAME cxlxviewer.tui.smoke COMMAND "${CXLXVIEWER_PYTHON}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/private_tests/gui.py"
+            "$<TARGET_FILE:CXLXViewerTUI>" "${CMAKE_BINARY_DIR}/tests/tui" ${CXLXVIEWER_TEST_FILES})
+        set_tests_properties(cxlxviewer.tui.smoke PROPERTIES TIMEOUT 1200)
+    endif()
+endif()
