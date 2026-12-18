@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CXLXViewer
+GenericName=Binary Viewer
+Comment=LX (Linear Executable) viewer: console, terminal and native GUI
+Exec=cxlxviewer-gui %f
+Icon=cxlxviewer
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=CXLXViewer
